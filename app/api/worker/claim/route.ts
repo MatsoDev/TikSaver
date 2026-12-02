@@ -14,5 +14,7 @@ export async function POST(request: Request) {
 
   const mode = process.env.SEND_MODE?.trim() || (process.env.EXECUTOR?.trim() === "local" ? "on_pc_start" : "scheduled");
   const result = await claimDueJobs(new Date(), mode);
-  return NextResponse.json(request.headers.get("x-debug") === "1" ? result : { claimed: result.claimed, claims: result.claims });
+  return NextResponse.json(request.headers.get("x-debug") === "1" ? result : {
+    claimed: result.claimed, claims: result.claims, pausedReason: result.pausedReason,
+  });
 }

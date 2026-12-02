@@ -55,6 +55,18 @@ async function latestSession() {
   return rows[0] ?? null;
 }
 
+function sessionIds(cookies: CookieRecord[], includeExpired = false): string[] {
+  return cookies.filter((cookie) => {
+    const domain = typeof cookie.domain === "string" ? cookie.domain.toLowerCase().replace(/^\./, "") : "";
+    const expires = Number(cookie.expires ?? cookie.expirationDate ?? -1);
+    return cookie.name === "sessionid" && cookie.value !== "" &&
+      (domain === "tiktok.com" || domain.endsWith(".tiktok.com")) &&
+      (includeExpired || expires < 0 || expires > Date.now() / 1000);
+  }).map((cookie) => cookie.value);
+}
+
+export class SignInRequired extends Error {}
+
 export async function saveSession(raw: string, source = "manual"): Promise<SessionInfo> {
   const cookies = parseCookies(raw);
   if (!cookies) {
@@ -65,6 +77,17 @@ export async function saveSession(raw: string, source = "manual"): Promise<Sessi
 
   const encrypted = encrypt(JSON.stringify({ cookies }));
   const existing = await latestSession();
+  const paused = (await getExtensionSessionInfo())?.sessionStatus === "logged_out";
+  const incomingIds = sessionIds(cookies);
+  if (!incomingIds.length || (paused && source === "worker")) {
+    throw new SignInRequired("Sign in to TikTok again to resume sending.");
+  }
+  if (paused && existing) {
+    const previousIds = sessionIds(parseCookies(decrypt(existing.cookiesEncrypted)) ?? [], true);
+    if (incomingIds.some((id) => previousIds.includes(id))) {
+      throw new SignInRequired("Sign in to TikTok again to resume sending.");
+    }
+  }
   const now = new Date();
 
   if (existing) {
@@ -72,20 +95,27 @@ export async function saveSession(raw: string, source = "manual"): Promise<Sessi
       .update(sessions)
       .set({ cookiesEncrypted: encrypted, updatedAt: now, source })
       .where(eq(sessions.id, existing.id));
+    if (paused) await resumeSession();
     return { id: existing.id, updatedAt: now, cookieCount: cookies.length, source };
   }
 
   const inserted = await getDb()
     .insert(sessions)
-    .values({ cookiesEncrypted: encrypted, updatedAt: now })
+    .values({ cookiesEncrypted: encrypted, updatedAt: now, source })
     .returning();
 
+  if (paused) await resumeSession();
   return {
     id: inserted[0].id,
     updatedAt: now,
     cookieCount: cookies.length,
     source,
   };
+}
+
+async function resumeSession(): Promise<void> {
+  await getDb().update(extensionState).set({ sessionStatus: "active" })
+    .where(eq(extensionState.id, "current"));
 }
 
 export async function getSessionInfo(): Promise<SessionInfo | null> {
@@ -119,7 +149,6 @@ export async function recordExtensionSync(backgroundVisitAt?: Date): Promise<voi
   const now = new Date();
   const update = {
     lastExtensionSyncAt: now,
-    sessionStatus: "active",
     ...(backgroundVisitAt ? { lastBackgroundVisitAt: backgroundVisitAt } : {}),
   };
   await getDb().insert(extensionState).values({
@@ -150,11 +179,13 @@ export async function recordLoggedOutVisit(visitedAt: Date): Promise<boolean> {
 }
 
 export async function getSessionCookies(): Promise<CookieRecord[] | null> {
+  if ((await getExtensionSessionInfo())?.sessionStatus === "logged_out") return null;
   const row = await latestSession();
   if (!row) return null;
 
   try {
-    return parseCookies(decrypt(row.cookiesEncrypted));
+    const cookies = parseCookies(decrypt(row.cookiesEncrypted));
+    return cookies && sessionIds(cookies).length ? cookies : null;
   } catch {
     return null;
   }

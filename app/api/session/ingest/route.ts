@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { timingSafeEqualString } from "@/lib/auth";
-import { recordExtensionSync, saveSession } from "@/lib/session-store";
+import { recordExtensionSync, saveSession, SignInRequired } from "@/lib/session-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,7 +49,12 @@ export async function POST(request: Request) {
     }
     backgroundVisitAt = new Date(body.backgroundVisitAt);
   }
-  await saveSession(JSON.stringify(cookies), "extension");
+  try {
+    await saveSession(JSON.stringify(cookies), "extension");
+  } catch (error) {
+    if (error instanceof SignInRequired) return json(request, { error: "sign_in_required" }, 409);
+    throw error;
+  }
   await recordExtensionSync(backgroundVisitAt);
   return json(request, { ok: true });
 }

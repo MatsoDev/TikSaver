@@ -4,8 +4,12 @@ import { getDb } from "@/db";
 import { jobs } from "@/db/schema";
 import { deterministicJitter, getZonedTime, minutesFromTime } from "@/lib/time";
 import { CLAIM_LEASE_MS } from "@/lib/worker-recovery";
+import { getSessionCookies } from "@/lib/session-store";
 
 export async function claimDueJobs(now: Date, sendMode: string, onlyJobId?: string) {
+  if (!(await getSessionCookies())) {
+    return { claimed: [], claims: [], jobs: [], pausedReason: "tiktok_sign_in_required" };
+  }
   const enabledJobs = await getDb().select({
     ...getTableColumns(jobs), lastRunDate: sql<string | null>`${jobs.lastRunDate}::text`,
   }).from(jobs).where(and(eq(jobs.enabled, true), onlyJobId ? eq(jobs.id, onlyJobId) : undefined));
@@ -26,10 +30,10 @@ export async function claimDueJobs(now: Date, sendMode: string, onlyJobId?: stri
     }
     const retryWait = Boolean(job.nextRetryAt && job.nextRetryAt.getTime() > now.getTime());
     const retryDue = Boolean(job.nextRetryAt && job.nextRetryAt.getTime() <= now.getTime());
-    const alreadyRan = !manual && job.lastRunDate !== null && job.lastRunDate === zoned.date;
+    const safeToResume = job.lastStatus === "session_expired" && job.submissionStartedAt === null;
+    const alreadyRan = !manual && !safeToResume && job.lastRunDate === zoned.date;
     const pcStartDue = sendMode === "on_pc_start" && !job.nextRetryAt && !alreadyRan;
     const due = manual || abandoned || retryDue || pcStartDue || (!job.nextRetryAt && !alreadyRan &&
-      (job.lastRunDate === null || job.lastRunDate !== zoned.date) &&
       zoned.minutes >= sendMinutes + deterministicJitter(job.id, zoned.date, job.jitterMinutes));
     {
       const reason = manual ? "run_requested" : abandoned ? "recovering_abandoned_claim" : retryWait ? "retry_wait" : alreadyRan ? "already_ran_today" : due ? "due" : "not_due_yet";
@@ -51,7 +55,8 @@ export async function claimDueJobs(now: Date, sendMode: string, onlyJobId?: stri
             ? and(eq(jobs.lastStatus, "claimed"), lte(jobs.claimedAt, leaseCutoff), isNull(jobs.submissionStartedAt))
           : job.nextRetryAt
             ? and(isNotNull(jobs.nextRetryAt), lte(jobs.nextRetryAt, now))
-            : and(isNull(jobs.nextRetryAt), or(isNull(jobs.lastRunDate), ne(jobs.lastRunDate, zoned.date))),
+            : and(isNull(jobs.nextRetryAt), or(isNull(jobs.lastRunDate), ne(jobs.lastRunDate, zoned.date),
+              and(eq(jobs.lastStatus, "session_expired"), isNull(jobs.submissionStartedAt)))),
       ))
       .returning({ id: jobs.id });
     if (claimed.length) { claimedIds.push(job.id); claims.push({ id: job.id, claimId }); }

@@ -80,8 +80,14 @@ async function syncCookies({ backgroundVisitAt } = {}) {
   const cookies = await chrome.cookies.getAll({ domain: "tiktok.com" });
   const hasSession = cookies.some((cookie) => cookie.name === "sessionid");
   if (!hasSession) {
-    const state = await chrome.storage.local.get("sessionStatus");
-    await setBadge(false, state.sessionStatus === "logged_out" ? "logged_out" : "no_sessionid");
+    await chrome.storage.local.set({ sessionStatus: "logged_out" });
+    await setBadge(false, "logged_out");
+    const { lastLogoutReportAt } = await chrome.storage.local.get("lastLogoutReportAt");
+    const now = Date.now();
+    if (now - (lastLogoutReportAt ?? 0) >= SYNC_DEBOUNCE_MS) {
+      await postLoggedOut(now);
+      await chrome.storage.local.set({ lastLogoutReportAt: now });
+    }
     return false;
   }
 
@@ -102,6 +108,11 @@ async function syncCookies({ backgroundVisitAt } = {}) {
       ...(visitAt ? { backgroundVisitAt: new Date(visitAt).toISOString() } : {}),
     }),
   });
+  if (response.status === 409) {
+    await chrome.storage.local.set({ sessionStatus: "logged_out" });
+    await setBadge(false, "logged_out");
+    return false;
+  }
   if (!response.ok) throw new Error(`http_${response.status}`);
   await chrome.storage.local.set({ sessionStatus: "active" });
   await setBadge(true);
@@ -193,5 +204,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.cookies.onChanged.addListener((change) => {
   const domain = change.cookie.domain.replace(/^\./, "").toLowerCase();
+  if (change.removed && change.cause === "overwrite") return;
   if (domain === "tiktok.com" || domain.endsWith(".tiktok.com")) void runSync();
 });

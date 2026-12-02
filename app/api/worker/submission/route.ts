@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
 import { jobs } from "@/db/schema";
@@ -20,6 +20,7 @@ export async function POST(request: Request) {
   const claimed = await getDb().update(jobs).set({ submissionStartedAt: new Date() }).where(and(
     eq(jobs.id, body.jobId), eq(jobs.claimId, body.claimId), eq(jobs.enabled, true),
     eq(jobs.lastStatus, "claimed"), isNull(jobs.submissionStartedAt),
+    sql`NOT EXISTS (SELECT 1 FROM extension_state WHERE id = 'current' AND session_status = 'logged_out')`,
   )).returning({ id: jobs.id });
   return NextResponse.json({ ok: claimed.length === 1 }, { status: claimed.length ? 200 : 409 });
 }

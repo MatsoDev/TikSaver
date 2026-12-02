@@ -26,7 +26,11 @@ export default async function SessionPage({
         </p>
       </header>
 
-      {info && info.cookieCount > 0 ? (
+      {extensionInfo?.sessionStatus === "logged_out" ? (
+        <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          Sending is paused. Sign in to TikTok in Chrome and wait for the Tiksave extension to sync your new session.
+        </p>
+      ) : info && info.cookieCount > 0 ? (
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
           <p className="text-sm text-zinc-300">
             Session stored · {info.cookieCount} cookies

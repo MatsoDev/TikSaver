@@ -100,6 +100,10 @@ export async function POST(request: Request) {
         AND NOT (last_status = 'success' AND ${status} <> 'success')
         AND NOT EXISTS (SELECT 1 FROM logs WHERE id = ${resultId}::uuid)
       RETURNING id
+    ), paused AS (
+      INSERT INTO extension_state (id, session_status)
+        SELECT 'current', 'logged_out' FROM accepted WHERE ${status} = 'session_expired'
+        ON CONFLICT (id) DO UPDATE SET session_status = 'logged_out'
     )
     INSERT INTO logs (id, job_id, status, detail, screenshot_url)
       SELECT ${resultId}::uuid, id, ${status}, ${detail}, ${screenshotUrl} FROM accepted
